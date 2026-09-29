@@ -134,6 +134,16 @@ export function computeMetrics(reviews: ClassifiedReview[]): Metrics {
     types,
     themes,
     painPoints,
+    featureRequestThemes: THEMES.map((name) => ({
+      name,
+      count: classified.filter(
+        (r) =>
+          r.classification!.feedbackType === "Feature Request" &&
+          r.classification!.theme === name,
+      ).length,
+    }))
+      .filter((x) => x.count > 0)
+      .sort((a, b) => b.count - a.count),
     ratingDistribution,
     sentimentOverTime,
   };
