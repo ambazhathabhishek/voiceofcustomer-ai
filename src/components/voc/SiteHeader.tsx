@@ -1,7 +1,7 @@
 type Props = {
   step: "upload" | "map" | "classify" | "dashboard";
-  fileLabel?: string | null;
-  onReset?: () => void;
+  fileLabel?: string | null | undefined;
+  onReset?: (() => void) | undefined;
 };
 
 const STEPS = [

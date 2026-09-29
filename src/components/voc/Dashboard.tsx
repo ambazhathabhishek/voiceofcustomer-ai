@@ -63,7 +63,7 @@ function Stat({
   label: string;
   value: string;
   suffix?: string;
-  note?: string;
+  note?: string | undefined;
 }) {
   return (
     <div className="rounded-xl border border-line bg-card p-5">
