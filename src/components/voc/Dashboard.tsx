@@ -375,31 +375,3 @@ export function Dashboard({
     </section>
   );
 }
-
-function FeatureRequestTags({
-  metrics,
-  onViewReviews,
-}: {
-  metrics: Metrics;
-  onViewReviews: (label: string, filter: Record<string, string>) => void;
-}) {
-  if (metrics.featureRequests === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {metrics.themes.map((t) => (
-        <button
-          key={t.name}
-          onClick={() =>
-            onViewReviews(`${t.name} feature requests`, {
-              theme: t.name,
-              type: "Feature Request",
-            })
-          }
-          className="rounded-md bg-ochre/15 px-2.5 py-1 text-xs text-ochre-ink transition-opacity hover:opacity-80"
-        >
-          {t.name}
-        </button>
-      ))}
-    </div>
-  );
-}
