@@ -20,6 +20,7 @@ export type Metrics = {
   types: { name: FeedbackType; count: number; pct: number }[];
   themes: { name: Theme; count: number; pct: number }[];
   painPoints: { name: Theme; count: number; pct: number }[];
+  featureRequestThemes: { name: Theme; count: number }[];
   ratingDistribution: { bucket: string; count: number }[] | null;
   sentimentOverTime:
     | { period: string; Positive: number; Neutral: number; Negative: number }[]
@@ -133,6 +134,16 @@ export function computeMetrics(reviews: ClassifiedReview[]): Metrics {
     types,
     themes,
     painPoints,
+    featureRequestThemes: THEMES.map((name) => ({
+      name,
+      count: classified.filter(
+        (r) =>
+          r.classification!.feedbackType === "Feature Request" &&
+          r.classification!.theme === name,
+      ).length,
+    }))
+      .filter((x) => x.count > 0)
+      .sort((a, b) => b.count - a.count),
     ratingDistribution,
     sentimentOverTime,
   };

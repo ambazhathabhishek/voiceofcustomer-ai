@@ -63,7 +63,7 @@ function Stat({
   label: string;
   value: string;
   suffix?: string;
-  note?: string;
+  note?: string | undefined;
 }) {
   return (
     <div className="rounded-xl border border-line bg-card p-5">
@@ -272,16 +272,28 @@ export function Dashboard({
               <p className="mb-3 font-mono text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
                 Feature requests by theme
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {m.featureRequests === 0 ? (
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    None in this selection.
-                  </span>
-                ) : (
-                  m.themes.map((t) => null) && null
-                )}
-              </div>
-              <FeatureRequestTags metrics={m} onViewReviews={onViewReviews} />
+              {m.featureRequestThemes.length === 0 ? (
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  No feature requests in this selection.
+                </span>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {m.featureRequestThemes.map((t) => (
+                    <button
+                      key={t.name}
+                      onClick={() =>
+                        onViewReviews(`${t.name} feature requests`, {
+                          theme: t.name,
+                          type: "Feature Request",
+                        })
+                      }
+                      className="rounded-md bg-ochre/15 px-2.5 py-1 text-xs text-ochre-ink transition-opacity hover:opacity-80"
+                    >
+                      {t.name} <span className="font-mono">{t.count}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </Card>
 
@@ -361,33 +373,5 @@ export function Dashboard({
         </div>
       </div>
     </section>
-  );
-}
-
-function FeatureRequestTags({
-  metrics,
-  onViewReviews,
-}: {
-  metrics: Metrics;
-  onViewReviews: (label: string, filter: Record<string, string>) => void;
-}) {
-  if (metrics.featureRequests === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {metrics.themes.map((t) => (
-        <button
-          key={t.name}
-          onClick={() =>
-            onViewReviews(`${t.name} feature requests`, {
-              theme: t.name,
-              type: "Feature Request",
-            })
-          }
-          className="rounded-md bg-ochre/15 px-2.5 py-1 text-xs text-ochre-ink transition-opacity hover:opacity-80"
-        >
-          {t.name}
-        </button>
-      ))}
-    </div>
   );
 }
