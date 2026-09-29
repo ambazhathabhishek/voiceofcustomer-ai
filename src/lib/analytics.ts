@@ -20,6 +20,7 @@ export type Metrics = {
   types: { name: FeedbackType; count: number; pct: number }[];
   themes: { name: Theme; count: number; pct: number }[];
   painPoints: { name: Theme; count: number; pct: number }[];
+  featureRequestThemes: { name: Theme; count: number }[];
   ratingDistribution: { bucket: string; count: number }[] | null;
   sentimentOverTime:
     | { period: string; Positive: number; Neutral: number; Negative: number }[]
