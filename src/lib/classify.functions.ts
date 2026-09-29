@@ -50,7 +50,7 @@ function extractJson(raw: string): unknown {
 }
 
 export const classifyReviews = createServerFn({ method: "POST" })
-  .inputValidator((data: unknown) => inputSchema.parse(data))
+  .validator((data: unknown) => inputSchema.parse(data))
   .handler(async ({ data }) => {
     const apiKey = process.env["LOVABLE_API_KEY"];
     if (!apiKey) {
@@ -73,10 +73,8 @@ export const classifyReviews = createServerFn({ method: "POST" })
 
     const result = streamText({
       model: provider.responses("openai/gpt-6-astra"),
-      messages: [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: JSON.stringify({ reviews: payload }) },
-      ],
+      system: SYSTEM,
+      prompt: JSON.stringify({ reviews: payload }),
       providerOptions: {
         openai: {
           store: false,
