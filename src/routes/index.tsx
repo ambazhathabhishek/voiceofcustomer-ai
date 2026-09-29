@@ -6,7 +6,7 @@ import { Dashboard } from "@/components/voc/Dashboard";
 import { ReviewExplorer } from "@/components/voc/ReviewExplorer";
 import { SiteHeader } from "@/components/voc/SiteHeader";
 import { UploadStage } from "@/components/voc/UploadStage";
-import { applyFilters, computeMetrics, emptyFilters, type Filters } from "@/lib/analytics";
+import { computeMetrics, emptyFilters, type Filters } from "@/lib/analytics";
 import { classifyReviews } from "@/lib/classify.functions";
 import {
   buildReviews,
@@ -179,14 +179,6 @@ function Index() {
     );
   }
 
-  const explorerReviews = useMemo(() => {
-    const base = results ?? [];
-    return applyFilters(base, { ...emptyFilters, product: filters.product })
-      .length === base.length
-      ? base
-      : base;
-  }, [results, filters.product]);
-
   return (
     <div className="min-h-screen bg-paper font-body text-ink">
       <SiteHeader
@@ -251,7 +243,7 @@ function Index() {
           />
           <div ref={explorerRef}>
             <ReviewExplorer
-              reviews={explorerReviews}
+              reviews={results}
               filters={filters}
               onFiltersChange={setFilters}
               products={products}
