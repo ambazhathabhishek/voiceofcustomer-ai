@@ -4,10 +4,15 @@ import { useMemo, useRef, useState } from "react";
 
 import { Dashboard } from "@/components/voc/Dashboard";
 import { ReviewExplorer } from "@/components/voc/ReviewExplorer";
-import { SiteHeader } from "@/components/voc/SiteHeader";
+import { SiteHeader, type Step } from "@/components/voc/SiteHeader";
 import { UploadStage } from "@/components/voc/UploadStage";
 import { computeMetrics, emptyFilters, type Filters } from "@/lib/analytics";
-import { classifyReviews } from "@/lib/classify.functions";
+import {
+  classifyReviews,
+  decodeClassifyError,
+  isRetryableCode,
+  type ClassifyErrorCode,
+} from "@/lib/classify.functions";
 import {
   buildReviews,
   guessMapping,
@@ -42,19 +47,46 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
-const BATCH_SIZE = 20;
+const BATCH_SIZE = 10;
+const CONCURRENCY = 2;
+const MAX_ATTEMPTS = 3;
+
+const ERROR_COPY: Record<ClassifyErrorCode, string> = {
+  not_configured:
+    "The AI service rejected this project's credentials, so no reviews could be classified.",
+  no_credits:
+    "The workspace is out of AI credits, so classification could not run. Add credits and try again.",
+  rate_limited:
+    "The AI service is rate limiting this workspace. We retried, but it kept refusing — wait a minute and try again.",
+  service_unavailable:
+    "The AI service is temporarily unavailable. We retried without success — please try again shortly.",
+  network:
+    "We could not reach the AI service. Check your connection and try again.",
+  malformed_response:
+    "The AI returned a response we could not read, so no reviews were classified.",
+  invalid_input:
+    "The mapped review column has no usable text. Go back to Map and pick the column that holds the review text.",
+  unknown: "Classification could not be completed.",
+};
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function Index() {
   const classify = useServerFn(classifyReviews);
   const explorerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<HTMLDivElement>(null);
+  const classifyRef = useRef<HTMLDivElement>(null);
 
   const [parsed, setParsed] = useState<ParsedCsv | null>(null);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const [done, setDone] = useState(0);
+  const [total, setTotal] = useState(0);
   const [results, setResults] = useState<ClassifiedReview[] | null>(null);
   const [filters, setFilters] = useState<Filters>(emptyFilters);
+  const [view, setView] = useState<"setup" | "dashboard">("setup");
 
   const built = useMemo(
     () =>
@@ -93,9 +125,41 @@ function Index() {
     [dashboardReviews],
   );
 
+  const step: Step = busy
+    ? "classify"
+    : view === "dashboard" && results
+      ? "dashboard"
+      : parsed
+        ? "map"
+        : "upload";
+
+  function scrollTo(ref: React.RefObject<HTMLDivElement | null>) {
+    requestAnimationFrame(() =>
+      ref.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+    );
+  }
+
+  function handleStepChange(next: Step) {
+    if (next === "dashboard") {
+      if (!results) return;
+      setView("dashboard");
+      return;
+    }
+    setView("setup");
+    if (next === "map" && parsed) scrollTo(mapRef);
+    if (next === "classify" && parsed) scrollTo(classifyRef);
+    if (next === "upload") {
+      requestAnimationFrame(() =>
+        window.scrollTo({ top: 0, behavior: "smooth" }),
+      );
+    }
+  }
+
   async function handleFile(file: File) {
     setError(null);
+    setNotice(null);
     setResults(null);
+    setView("setup");
     setFilters(emptyFilters);
     try {
       const next = await parseCsvFile(file);
@@ -108,11 +172,24 @@ function Index() {
     }
   }
 
+  function handleMappingChange(next: ColumnMapping) {
+    setMapping(next);
+    // Mapping changed — previous classifications no longer describe this data.
+    if (results) {
+      setResults(null);
+      setView("setup");
+      setFilters(emptyFilters);
+      setNotice("Mapping changed. Run Analyze Feedback again to rebuild the dashboard.");
+    }
+  }
+
   async function handleAnalyze() {
     if (built.reviews.length === 0) return;
     setBusy(true);
     setError(null);
-    setProgress(0);
+    setNotice(null);
+    setDone(0);
+    setTotal(built.reviews.length);
 
     const byId = new Map(built.reviews.map((r) => [r.id, r]));
     const classified = new Map<number, ClassifiedReview["classification"]>();
@@ -122,25 +199,36 @@ function Index() {
       batches.push(built.reviews.slice(i, i + BATCH_SIZE));
     }
 
-    let done = 0;
-    const CONCURRENCY = 3;
+    let completed = 0;
     let cursor = 0;
+    const failureCodes: ClassifyErrorCode[] = [];
+
+    async function runBatch(batch: (typeof built.reviews)[number][]) {
+      let lastCode: ClassifyErrorCode = "unknown";
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+        try {
+          const res = await classify({
+            data: { reviews: batch.map((r) => ({ id: r.id, text: r.text })) },
+          });
+          res.results.forEach((r) => classified.set(r.id, r.classification));
+          return;
+        } catch (err) {
+          const { code, message } = decodeClassifyError(err);
+          lastCode = code;
+          console.error(`[analyze] batch failed (${code})`, message);
+          if (!isRetryableCode(code) || attempt === MAX_ATTEMPTS) break;
+          await sleep(600 * 2 ** (attempt - 1) + Math.random() * 300);
+        }
+      }
+      failureCodes.push(lastCode);
+    }
 
     async function worker() {
       while (cursor < batches.length) {
         const batch = batches[cursor++]!;
-        try {
-          const res = await classify({
-            data: {
-              reviews: batch.map((r) => ({ id: r.id, text: r.text })),
-            },
-          });
-          res.results.forEach((r) => classified.set(r.id, r.classification));
-        } catch {
-          // batch failed; its reviews stay unclassified
-        }
-        done += batch.length;
-        setProgress(Math.min(100, Math.round((done / built.reviews.length) * 100)));
+        await runBatch(batch);
+        completed += batch.length;
+        setDone(Math.min(completed, built.reviews.length));
       }
     }
 
@@ -148,16 +236,27 @@ function Index() {
       await Promise.all(
         Array.from({ length: Math.min(CONCURRENCY, batches.length) }, worker),
       );
+
       const out: ClassifiedReview[] = built.reviews.map((r) => {
         const c = classified.get(r.id) ?? null;
         return { ...byId.get(r.id)!, classification: c, failed: c === null };
       });
-      if (out.every((r) => r.failed)) {
-        setError(
-          "Classification failed for every review. Please try again in a moment.",
-        );
+
+      const failedCount = out.filter((r) => r.failed).length;
+
+      if (failedCount === out.length) {
+        const code = failureCodes[0] ?? "unknown";
+        setError(ERROR_COPY[code]);
+        setView("setup");
       } else {
         setResults(out);
+        setView("dashboard");
+        if (failedCount > 0) {
+          const code = failureCodes[0] ?? "unknown";
+          setNotice(
+            `${failedCount.toLocaleString()} of ${out.length.toLocaleString()} reviews could not be classified. ${ERROR_COPY[code]}`,
+          );
+        }
       }
     } finally {
       setBusy(false);
@@ -174,15 +273,22 @@ function Index() {
       theme: (filter["theme"] as Theme) ?? "all",
       query: "",
     }));
-    requestAnimationFrame(() =>
-      explorerRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
-    );
+    scrollTo(explorerRef);
   }
+
+  const percent = total > 0 ? Math.round((done / total) * 100) : 0;
 
   return (
     <div className="min-h-screen bg-paper font-body text-ink">
       <SiteHeader
-        step={results ? "dashboard" : parsed ? "map" : "upload"}
+        step={step}
+        available={{
+          upload: true,
+          map: parsed !== null,
+          classify: parsed !== null,
+          dashboard: results !== null,
+        }}
+        onStepChange={handleStepChange}
         fileLabel={
           parsed ? `${parsed.fileName} · ${parsed.rows.length} rows` : null
         }
@@ -193,23 +299,28 @@ function Index() {
                 setMapping(null);
                 setResults(null);
                 setError(null);
+                setNotice(null);
+                setView("setup");
                 setFilters(emptyFilters);
               }
             : undefined
         }
       />
 
-      {!results ? (
+      {view === "setup" ? (
         <UploadStage
           parsed={parsed}
           mapping={mapping}
           readyCount={built.reviews.length}
           blankSkipped={built.blankSkipped}
           error={error}
+          notice={notice}
           busy={busy}
           onFile={handleFile}
-          onMappingChange={setMapping}
+          onMappingChange={handleMappingChange}
           onAnalyze={handleAnalyze}
+          mapRef={mapRef}
+          classifyRef={classifyRef}
         />
       ) : null}
 
@@ -222,18 +333,26 @@ function Index() {
             <div className="mt-3 h-2 rounded-full bg-line">
               <div
                 className="h-full rounded-full bg-terracotta transition-[width] duration-300"
-                style={{ width: `${progress}%` }}
+                style={{ width: `${percent}%` }}
               />
             </div>
             <p className="mt-2 font-mono text-[11px] text-muted-foreground">
-              {progress}% complete
+              Classified {done.toLocaleString()} of {total.toLocaleString()}{" "}
+              reviews · {percent}%
             </p>
           </div>
         </section>
       ) : null}
 
-      {results ? (
+      {view === "dashboard" && results ? (
         <>
+          {notice ? (
+            <section className="mx-auto max-w-[1440px] px-5 pb-2 sm:px-8">
+              <p className="rounded-lg border border-ochre/40 bg-ochre/10 px-4 py-3 font-mono text-[11px] text-ochre-ink">
+                {notice}
+              </p>
+            </section>
+          ) : null}
           <Dashboard
             metrics={metrics}
             products={products}
