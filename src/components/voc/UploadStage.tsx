@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 
 import type { ColumnMapping, ParsedCsv } from "@/lib/csv";
 
@@ -8,10 +8,13 @@ type Props = {
   readyCount: number;
   blankSkipped: number;
   error: string | null;
+  notice?: string | null | undefined;
   busy: boolean;
   onFile: (file: File) => void;
   onMappingChange: (mapping: ColumnMapping) => void;
   onAnalyze: () => void;
+  mapRef?: RefObject<HTMLDivElement | null> | undefined;
+  classifyRef?: RefObject<HTMLDivElement | null> | undefined;
 };
 
 function formatSize(bytes: number) {
@@ -69,10 +72,13 @@ export function UploadStage({
   readyCount,
   blankSkipped,
   error,
+  notice,
   busy,
   onFile,
   onMappingChange,
   onAnalyze,
+  mapRef,
+  classifyRef,
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -146,9 +152,15 @@ export function UploadStage({
             {error ? (
               <p className="mt-3 font-mono text-[11px] text-terracotta">{error}</p>
             ) : null}
+            {!error && notice ? (
+              <p className="mt-3 font-mono text-[11px] text-ochre-ink">{notice}</p>
+            ) : null}
           </div>
 
-          <div className="relative rounded-xl border border-line bg-card p-6">
+          <div
+            ref={mapRef}
+            className="relative scroll-mt-20 rounded-xl border border-line bg-card p-6"
+          >
             <span className="absolute right-5 top-3 font-display text-6xl font-semibold text-line">
               2
             </span>
@@ -196,7 +208,10 @@ export function UploadStage({
             )}
           </div>
 
-          <div className="relative rounded-xl border border-line bg-card p-6">
+          <div
+            ref={classifyRef}
+            className="relative scroll-mt-20 rounded-xl border border-line bg-card p-6"
+          >
             <span className="absolute right-5 top-3 font-display text-6xl font-semibold text-line">
               3
             </span>
