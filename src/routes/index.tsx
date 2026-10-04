@@ -6,10 +6,11 @@ import { Dashboard } from "@/components/voc/Dashboard";
 import { ReviewExplorer } from "@/components/voc/ReviewExplorer";
 import { SiteHeader, type Step } from "@/components/voc/SiteHeader";
 import { UploadStage } from "@/components/voc/UploadStage";
-import { computeMetrics, emptyFilters, type Filters } from "@/lib/analytics";
+import { buildInsightInput, computeMetrics, emptyFilters, type Filters } from "@/lib/analytics";
 import {
   classifyReviews,
   decodeClassifyError,
+  isFatalCode,
   isRetryableCode,
   type ClassifyErrorCode,
 } from "@/lib/classify.functions";
@@ -20,7 +21,16 @@ import {
   type ColumnMapping,
   type ParsedCsv,
 } from "@/lib/csv";
-import type { ClassifiedReview, FeedbackType, Sentiment, Theme } from "@/lib/taxonomy";
+import { generateInsights, type ProductInsight } from "@/lib/insights.functions";
+import { ProductInsights } from "@/components/voc/ProductInsights";
+import type {
+  Classification,
+  ClassifiedReview,
+  FeedbackType,
+  ReviewRow,
+  Sentiment,
+  Theme,
+} from "@/lib/taxonomy";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -73,6 +83,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function Index() {
   const classify = useServerFn(classifyReviews);
+  const insightsFn = useServerFn(generateInsights);
+  const [insights, setInsights] = useState<ProductInsight[] | null>(null);
+  const [insightsBusy, setInsightsBusy] = useState(false);
+  const [insightsError, setInsightsError] = useState<string | null>(null);
   const explorerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<HTMLDivElement>(null);
   const classifyRef = useRef<HTMLDivElement>(null);
@@ -183,29 +197,35 @@ function Index() {
     }
   }
 
-  async function handleAnalyze() {
-    if (built.reviews.length === 0) return;
+  async function runClassification(
+    toRun: ReviewRow[],
+    prior: Map<number, Classification>,
+  ) {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setInsights(null);
+    setInsightsError(null);
     setDone(0);
-    setTotal(built.reviews.length);
+    setTotal(toRun.length);
 
-    const byId = new Map(built.reviews.map((r) => [r.id, r]));
-    const classified = new Map<number, ClassifiedReview["classification"]>();
-
-    const batches: (typeof built.reviews)[] = [];
-    for (let i = 0; i < built.reviews.length; i += BATCH_SIZE) {
-      batches.push(built.reviews.slice(i, i + BATCH_SIZE));
+    // Completed classifications live here and are never dropped when a later
+    // batch fails.
+    const classified = new Map(prior);
+    const batches: ReviewRow[][] = [];
+    for (let i = 0; i < toRun.length; i += BATCH_SIZE) {
+      batches.push(toRun.slice(i, i + BATCH_SIZE));
     }
 
     let completed = 0;
     let cursor = 0;
+    let fatal: ClassifyErrorCode | null = null;
     const failureCodes: ClassifyErrorCode[] = [];
 
-    async function runBatch(batch: (typeof built.reviews)[number][]) {
+    async function runBatch(batch: ReviewRow[]) {
       let lastCode: ClassifyErrorCode = "unknown";
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+        if (fatal) return;
         try {
           const res = await classify({
             data: { reviews: batch.map((r) => ({ id: r.id, text: r.text })) },
@@ -216,19 +236,26 @@ function Index() {
           const { code, message } = decodeClassifyError(err);
           lastCode = code;
           console.error(`[analyze] batch failed (${code})`, message);
+          if (isFatalCode(code)) {
+            // Every remaining batch would fail the same way — stop instead of
+            // burning through them and marking hundreds of rows as failed.
+            fatal = code;
+            break;
+          }
           if (!isRetryableCode(code) || attempt === MAX_ATTEMPTS) break;
-          await sleep(600 * 2 ** (attempt - 1) + Math.random() * 300);
+          const base = code === "rate_limited" ? 4000 : 1000;
+          await sleep(base * 2 ** (attempt - 1) + Math.random() * 500);
         }
       }
       failureCodes.push(lastCode);
     }
 
     async function worker() {
-      while (cursor < batches.length) {
+      while (cursor < batches.length && !fatal) {
         const batch = batches[cursor++]!;
         await runBatch(batch);
         completed += batch.length;
-        setDone(Math.min(completed, built.reviews.length));
+        setDone(Math.min(completed, toRun.length));
       }
     }
 
@@ -239,27 +266,68 @@ function Index() {
 
       const out: ClassifiedReview[] = built.reviews.map((r) => {
         const c = classified.get(r.id) ?? null;
-        return { ...byId.get(r.id)!, classification: c, failed: c === null };
+        return { ...r, classification: c, failed: c === null };
       });
-
       const failedCount = out.filter((r) => r.failed).length;
+      const okCount = out.length - failedCount;
+      const code = fatal ?? failureCodes[0] ?? "unknown";
 
-      if (failedCount === out.length) {
-        const code = failureCodes[0] ?? "unknown";
+      if (okCount === 0) {
         setError(ERROR_COPY[code]);
         setView("setup");
-      } else {
-        setResults(out);
-        setView("dashboard");
-        if (failedCount > 0) {
-          const code = failureCodes[0] ?? "unknown";
-          setNotice(
-            `${failedCount.toLocaleString()} of ${out.length.toLocaleString()} reviews could not be classified. ${ERROR_COPY[code]}`,
-          );
-        }
+        return;
+      }
+      setResults(out);
+      setView("dashboard");
+      if (failedCount > 0) {
+        const unattempted = toRun.length - completed;
+        setNotice(
+          `Dashboard is based on partial data: ${okCount.toLocaleString()} of ${out.length.toLocaleString()} reviews were classified. ${ERROR_COPY[code]}${
+            fatal && unattempted > 0
+              ? ` Processing stopped early to avoid failing the remaining ${unattempted.toLocaleString()} reviews.`
+              : ""
+          } Completed results are kept — use Retry Failed Reviews to continue.`,
+        );
       }
     } finally {
       setBusy(false);
+    }
+  }
+
+  function handleAnalyze() {
+    if (built.reviews.length === 0) return;
+    void runClassification(built.reviews, new Map());
+  }
+
+  function handleRetryFailed() {
+    if (!results) return;
+    const prior = new Map<number, Classification>();
+    results.forEach((r) => {
+      if (r.classification) prior.set(r.id, r.classification);
+    });
+    const failedRows = built.reviews.filter((r) => !prior.has(r.id));
+    if (failedRows.length === 0) return;
+    void runClassification(failedRows, prior);
+  }
+
+  async function handleGenerateInsights() {
+    if (!results) return;
+    setInsightsBusy(true);
+    setInsightsError(null);
+    try {
+      const input = buildInsightInput(metrics, dashboardReviews, filters.product === "all" ? products : []);
+      const res = await insightsFn({ data: input });
+      setInsights(res.insights);
+    } catch (err) {
+      const { code, message } = decodeClassifyError(err);
+      console.error("[insights] failed", code, message);
+      setInsightsError(
+        code === "no_credits" || code === "rate_limited" || code === "malformed_response"
+          ? ERROR_COPY[code]
+          : "Insights could not be generated. Please try again.",
+      );
+    } finally {
+      setInsightsBusy(false);
     }
   }
 
@@ -276,7 +344,8 @@ function Index() {
     scrollTo(explorerRef);
   }
 
-  const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+  const percent = total > 0 ? Math.round((done / total) * 1000) / 10 : 0;
+  const failedNow = results ? results.filter((r) => r.failed).length : 0;
 
   return (
     <div className="min-h-screen bg-paper font-body text-ink">
@@ -328,7 +397,7 @@ function Index() {
         <section className="mx-auto max-w-[1440px] px-5 pb-16 sm:px-8">
           <div className="rounded-xl border border-line bg-card p-6">
             <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-muted-foreground">
-              Classifying reviews
+              Classifying customer feedback…
             </p>
             <div className="mt-3 h-2 rounded-full bg-line">
               <div
@@ -337,8 +406,8 @@ function Index() {
               />
             </div>
             <p className="mt-2 font-mono text-[11px] text-muted-foreground">
-              Classified {done.toLocaleString()} of {total.toLocaleString()}{" "}
-              reviews · {percent}%
+              {done.toLocaleString()} / {total.toLocaleString()} completed ·{" "}
+              {percent.toFixed(1)}%
             </p>
           </div>
         </section>
@@ -346,18 +415,39 @@ function Index() {
 
       {view === "dashboard" && results ? (
         <>
-          {notice ? (
-            <section className="mx-auto max-w-[1440px] px-5 pb-2 sm:px-8">
-              <p className="rounded-lg border border-ochre/40 bg-ochre/10 px-4 py-3 font-mono text-[11px] text-ochre-ink">
+          <section className="mx-auto max-w-[1440px] px-5 pb-2 sm:px-8">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-line bg-card px-4 py-3 font-mono text-[11px]">
+              <span>Successfully classified: {(results.length - failedNow).toLocaleString()}</span>
+              <span className={failedNow > 0 ? "text-terracotta" : ""}>Failed: {failedNow.toLocaleString()}</span>
+              <span>Total: {results.length.toLocaleString()}</span>
+              {failedNow > 0 ? (
+                <button
+                  onClick={handleRetryFailed}
+                  disabled={busy}
+                  className="ml-auto rounded-md bg-terracotta px-3 py-1.5 text-[11px] uppercase tracking-wider text-primary-foreground disabled:opacity-50"
+                >
+                  Retry Failed Reviews
+                </button>
+              ) : null}
+            </div>
+            {notice ? (
+              <p className="mt-2 rounded-lg border border-ochre/40 bg-ochre/10 px-4 py-3 font-mono text-[11px] text-ochre-ink">
                 {notice}
               </p>
-            </section>
-          ) : null}
+            ) : null}
+          </section>
           <Dashboard
             metrics={metrics}
             products={products}
             product={filters.product}
             onProductChange={(v) => setFilters((f) => ({ ...f, product: v }))}
+            onViewReviews={handleViewReviews}
+          />
+          <ProductInsights
+            insights={insights}
+            busy={insightsBusy}
+            error={insightsError}
+            onGenerate={handleGenerateInsights}
             onViewReviews={handleViewReviews}
           />
           <div ref={explorerRef}>

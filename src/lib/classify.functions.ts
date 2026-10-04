@@ -53,9 +53,17 @@ export function decodeClassifyError(err: unknown): {
   return { code: "unknown", message: raw || "Unexpected error." };
 }
 
+/** Codes that will fail identically for every remaining batch — stop the run. */
+export function isFatalCode(code: ClassifyErrorCode): boolean {
+  return code === "no_credits" || code === "not_configured";
+}
+
 export function isRetryableCode(code: ClassifyErrorCode): boolean {
   return (
-    code === "rate_limited" || code === "service_unavailable" || code === "network"
+    code === "rate_limited" ||
+    code === "service_unavailable" ||
+    code === "network" ||
+    code === "malformed_response"
   );
 }
 
@@ -69,6 +77,10 @@ theme: ${THEMES.join(" | ")}
 Rules:
 - Classify only what the review text explicitly states.
 - Never invent issues, features, product usage, demographics, or customer characteristics.
+- Base every label on the written review text only. A star rating is never given to you; do not guess one.
+- Do not exaggerate feedback or force a specific theme when the text does not support it.
+- Use theme "General Product Experience" when the review expresses broad satisfaction, dissatisfaction, usefulness or overall experience without pointing at a more specific theme (e.g. "This is an amazing app and I use it every day." -> Positive, Praise, General Product Experience).
+- Reserve theme "Other" for feedback that genuinely fits none of the themes.
 - If a review is too vague to place, use "Other" for feedback_type and theme, and "Neutral" for sentiment.
 - Respond with JSON only, no prose, no markdown fences, in this exact shape:
 {"results":[{"id":<number>,"sentiment":"...","feedback_type":"...","theme":"..."}]}
@@ -108,10 +120,10 @@ function toClassifyError(err: unknown): Error {
   if (status === 401 || status === 403) {
     return encodeError("not_configured", detail);
   }
-  if (status === 402) {
+  if (status === 402 || /not enough credits|payment required/i.test(detail)) {
     return encodeError("no_credits", detail);
   }
-  if (status === 429) {
+  if (status === 429 || /rate limit/i.test(detail)) {
     return encodeError("rate_limited", detail);
   }
   if (status && status >= 500) {
@@ -156,8 +168,14 @@ export const classifyReviews = createServerFn({ method: "POST" })
     });
 
     let text: string;
+    // Gateway errors (402 credits, 429 rate limit, 5xx) arrive inside the
+    // stream; without capturing them the SDK only reports "No output generated".
+    let streamError: unknown = null;
     try {
       const result = streamText({
+        onError: ({ error }) => {
+          streamError = error;
+        },
         model: provider.responses("openai/gpt-6-astra"),
         system: SYSTEM,
         prompt: JSON.stringify({ reviews: payload }),
@@ -175,7 +193,11 @@ export const classifyReviews = createServerFn({ method: "POST" })
       text = await result.text;
     } catch (err) {
       console.error("[classify] AI request failed", err);
-      throw toClassifyError(err);
+      throw toClassifyError(streamError ?? err);
+    }
+    if (streamError) {
+      console.error("[classify] AI stream error", streamError);
+      throw toClassifyError(streamError);
     }
 
     let parsed: unknown;

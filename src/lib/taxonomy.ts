@@ -20,6 +20,7 @@ export const THEMES = [
   "Customer Support",
   "Integrations",
   "Accessibility",
+  "General Product Experience",
   "Other",
 ] as const;
 export type Theme = (typeof THEMES)[number];

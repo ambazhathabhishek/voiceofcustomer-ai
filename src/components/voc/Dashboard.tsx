@@ -11,7 +11,7 @@ import {
   YAxis,
 } from "recharts";
 
-import type { Metrics } from "@/lib/analytics";
+import type { Metrics, TrendPoint } from "@/lib/analytics";
 import { SENTIMENT_COLOR, type Sentiment } from "@/lib/taxonomy";
 
 type Props = {
@@ -94,6 +94,30 @@ function ViewButton({ onClick }: { onClick: () => void }) {
   );
 }
 
+function TrendTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: { payload: TrendPoint }[];
+}) {
+  const p = payload?.[0]?.payload;
+  if (!active || !p) return null;
+  return (
+    <div style={tooltipStyle} className="px-3 py-2">
+      <p className="mb-1 font-semibold">{p.label}</p>
+      {(["Positive", "Neutral", "Negative"] as const).map((k) => (
+        <p key={k} style={{ color: SENTIMENT_COLOR[k] }}>
+          {k}: {p[k]}% ({p.counts[k].toLocaleString()} reviews)
+        </p>
+      ))}
+      <p className="mt-1 text-muted-foreground">
+        Total classified reviews: {p.total.toLocaleString()}
+      </p>
+    </div>
+  );
+}
+
 const tooltipStyle = {
   background: "var(--card)",
   border: "1px solid var(--line)",
@@ -144,11 +168,7 @@ export function Dashboard({
           <Stat
             label="Total reviews"
             value={m.total.toLocaleString()}
-            note={
-              m.failed > 0
-                ? `${m.failed} could not be classified`
-                : `${m.classified.toLocaleString()} classified`
-            }
+            note={`${m.classified.toLocaleString()} classified · ${m.failed.toLocaleString()} failed`}
           />
           {m.averageRating !== null ? (
             <Stat
@@ -353,20 +373,36 @@ export function Dashboard({
             </Card>
           ) : null}
 
-          {m.sentimentOverTime ? (
-            <Card title="Sentiment over time" subtitle="grouped by month">
+          {m.sentimentTrend ? (
+            <Card title="Sentiment trend" subtitle="share of each month's classified reviews">
               <div className="h-[220px]">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={m.sentimentOverTime}>
+                  <LineChart data={m.sentimentTrend}>
                     <CartesianGrid stroke="var(--line)" vertical={false} />
-                    <XAxis dataKey="period" stroke="var(--muted-foreground)" fontSize={11} tickLine={false} />
-                    <YAxis stroke="var(--muted-foreground)" fontSize={11} tickLine={false} axisLine={false} />
-                    <Tooltip contentStyle={tooltipStyle} />
-                    <Line type="monotone" dataKey="Positive" stroke="var(--forest)" strokeWidth={2} dot={false} />
-                    <Line type="monotone" dataKey="Neutral" stroke="var(--ochre)" strokeWidth={2} dot={false} />
-                    <Line type="monotone" dataKey="Negative" stroke="var(--terracotta)" strokeWidth={2} dot={false} />
+                    <XAxis dataKey="label" stroke="var(--muted-foreground)" fontSize={11} tickLine={false} />
+                    <YAxis
+                      domain={[0, 100]}
+                      ticks={[0, 25, 50, 75, 100]}
+                      tickFormatter={(v) => `${v}%`}
+                      stroke="var(--muted-foreground)"
+                      fontSize={11}
+                      tickLine={false}
+                      axisLine={false}
+                    />
+                    <Tooltip content={<TrendTooltip />} />
+                    <Line type="monotone" dataKey="Positive" stroke="var(--forest)" strokeWidth={2} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="Neutral" stroke="var(--ochre)" strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="Negative" stroke="var(--terracotta)" strokeWidth={2} dot={{ r: 3, strokeWidth: 2, fill: "var(--card)" }} />
                   </LineChart>
                 </ResponsiveContainer>
+              </div>
+              <div className="mt-3 flex gap-4 font-mono text-[11px] text-muted-foreground">
+                {(["Positive", "Neutral", "Negative"] as const).map((k) => (
+                  <span key={k} className="flex items-center gap-1.5">
+                    <span className="size-2.5 rounded-full" style={{ backgroundColor: SENTIMENT_COLOR[k] }} />
+                    {k} %
+                  </span>
+                ))}
               </div>
             </Card>
           ) : null}
