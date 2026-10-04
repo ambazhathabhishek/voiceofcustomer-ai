@@ -8,6 +8,16 @@ import {
   type Theme,
 } from "./taxonomy";
 
+export type TrendPoint = {
+  period: string;
+  label: string;
+  total: number;
+  Positive: number;
+  Neutral: number;
+  Negative: number;
+  counts: { Positive: number; Neutral: number; Negative: number };
+};
+
 export type Metrics = {
   total: number;
   classified: number;
@@ -22,9 +32,7 @@ export type Metrics = {
   painPoints: { name: Theme; count: number; pct: number }[];
   featureRequestThemes: { name: Theme; count: number }[];
   ratingDistribution: { bucket: string; count: number }[] | null;
-  sentimentOverTime:
-    | { period: string; Positive: number; Neutral: number; Negative: number }[]
-    | null;
+  sentimentTrend: TrendPoint[] | null;
 };
 
 function pct(part: number, whole: number) {
@@ -94,26 +102,45 @@ export function computeMetrics(reviews: ClassifiedReview[]): Metrics {
     });
     ratingDistribution = [...buckets.entries()]
       .sort((a, b) => Number(a[0]) - Number(b[0]))
-      .map(([bucket, count]) => ({ bucket, count }));
+      .map(([bucket, count]) => ({
+        bucket: `${bucket} Star${bucket === "1" ? "" : "s"}`,
+        count,
+      }));
   }
 
-  let sentimentOverTime: Metrics["sentimentOverTime"] = null;
-  const dated = classified.filter((r) => r.date);
-  if (dated.length > 0) {
-    const byPeriod = new Map<
-      string,
-      { Positive: number; Neutral: number; Negative: number }
-    >();
-    dated.forEach((r) => {
-      const period = r.date!.slice(0, 7);
-      const entry =
-        byPeriod.get(period) ?? { Positive: 0, Neutral: 0, Negative: 0 };
-      entry[r.classification!.sentiment] += 1;
-      byPeriod.set(period, entry);
-    });
-    sentimentOverTime = [...byPeriod.entries()]
+  // Monthly sentiment as a share of that month's classified reviews, so
+  // months with more reviews don't look more emotional. Unparseable dates and
+  // months with zero classified reviews produce no point.
+  let sentimentTrend: Metrics["sentimentTrend"] = null;
+  const byPeriod = new Map<string, { Positive: number; Neutral: number; Negative: number }>();
+  classified.forEach((r) => {
+    if (!r.date) return;
+    const d = new Date(r.date);
+    if (Number.isNaN(d.getTime())) return;
+    const period = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const entry = byPeriod.get(period) ?? { Positive: 0, Neutral: 0, Negative: 0 };
+    entry[r.classification!.sentiment] += 1;
+    byPeriod.set(period, entry);
+  });
+  if (byPeriod.size > 0) {
+    sentimentTrend = [...byPeriod.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([period, v]) => ({ period, ...v }));
+      .map(([period, c]) => {
+        const total = c.Positive + c.Neutral + c.Negative;
+        const [y, mo] = period.split("-").map(Number);
+        return {
+          period,
+          label: new Date(y!, mo! - 1, 1).toLocaleString("en-US", {
+            month: "short",
+            year: "numeric",
+          }),
+          total,
+          Positive: pct(c.Positive, total),
+          Neutral: pct(c.Neutral, total),
+          Negative: pct(c.Negative, total),
+          counts: c,
+        };
+      });
   }
 
   return {
@@ -145,7 +172,7 @@ export function computeMetrics(reviews: ClassifiedReview[]): Metrics {
       .filter((x) => x.count > 0)
       .sort((a, b) => b.count - a.count),
     ratingDistribution,
-    sentimentOverTime,
+    sentimentTrend,
   };
 }
 
@@ -194,4 +221,55 @@ export function applyFilters(
       return false;
     return true;
   });
+}
+
+/** Compact, pre-calculated statistics handed to the AI for interpretation. */
+export function buildInsightInput(
+  m: Metrics,
+  reviews: ClassifiedReview[],
+  products: string[],
+) {
+  const classified = reviews.filter((r) => r.classification);
+  const productBreakdown = products.slice(0, 8).map((p) => {
+    const sub = computeMetrics(reviews.filter((r) => r.product === p));
+    return {
+      product: p,
+      classified: sub.classified,
+      positive_pct: sub.positivePct,
+      negative_pct: sub.sentiment.find((s) => s.name === "Negative")?.pct ?? 0,
+      top_pain_point: sub.painPoints[0]?.name ?? null,
+    };
+  });
+  const stats = {
+    total_uploaded: m.total,
+    successfully_classified: m.classified,
+    failed: m.failed,
+    average_rating: m.averageRating,
+    sentiment_pct_of_classified: m.sentiment.map((s) => ({ name: s.name, count: s.count, pct: s.pct })),
+    feedback_types: m.types,
+    themes: m.themes,
+    pain_points_pct_of_complaints_and_bugs: m.painPoints,
+    feature_requests_by_theme: m.featureRequestThemes,
+    products: productBreakdown.length > 1 ? productBreakdown : undefined,
+    monthly_sentiment_pct: m.sentimentTrend?.map((t) => ({
+      month: t.period,
+      sample_size: t.total,
+      positive_pct: t.Positive,
+      neutral_pct: t.Neutral,
+      negative_pct: t.Negative,
+    })),
+  };
+  // A few genuine review excerpts from the largest groups, for grounding only.
+  const examples: { sentiment: string; type: string; theme: string; text: string }[] = [];
+  const seen = new Map<string, number>();
+  for (const r of classified) {
+    const c = r.classification!;
+    const key = `${c.feedbackType}|${c.theme}`;
+    const n = seen.get(key) ?? 0;
+    if (n >= 2) continue;
+    seen.set(key, n + 1);
+    examples.push({ sentiment: c.sentiment, type: c.feedbackType, theme: c.theme, text: r.text.slice(0, 400) });
+    if (examples.length >= 30) break;
+  }
+  return { stats, examples };
 }
