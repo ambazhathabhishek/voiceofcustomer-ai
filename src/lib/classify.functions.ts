@@ -120,10 +120,10 @@ function toClassifyError(err: unknown): Error {
   if (status === 401 || status === 403) {
     return encodeError("not_configured", detail);
   }
-  if (status === 402) {
+  if (status === 402 || /not enough credits|payment required/i.test(detail)) {
     return encodeError("no_credits", detail);
   }
-  if (status === 429) {
+  if (status === 429 || /rate limit/i.test(detail)) {
     return encodeError("rate_limited", detail);
   }
   if (status && status >= 500) {
