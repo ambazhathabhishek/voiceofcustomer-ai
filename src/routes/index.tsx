@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { clearProgress, loadProgress, saveProgress } from "@/lib/progress-store";
 
 import { Dashboard } from "@/components/voc/Dashboard";
 import { ReviewExplorer } from "@/components/voc/ReviewExplorer";
@@ -139,6 +140,34 @@ function Index() {
     [dashboardReviews],
   );
 
+  // Restore a saved analysis (CSV, mapping, finished classifications) on load.
+  useEffect(() => {
+    let cancelled = false;
+    void loadProgress().then((saved) => {
+      if (cancelled || !saved) return;
+      setParsed(saved.parsed);
+      setMapping(saved.mapping);
+      const classified = new Map(saved.classified);
+      if (classified.size === 0) return;
+      const { reviews } = buildReviews(saved.parsed, saved.mapping);
+      const out: ClassifiedReview[] = reviews.map((r) => {
+        const c = classified.get(r.id) ?? null;
+        return { ...r, classification: c, failed: c === null };
+      });
+      const remaining = out.filter((r) => r.failed).length;
+      setResults(out);
+      setView("dashboard");
+      setNotice(
+        remaining > 0
+          ? `Restored saved progress for ${saved.parsed.fileName}: ${(out.length - remaining).toLocaleString()} of ${out.length.toLocaleString()} reviews classified. Use Retry Failed Reviews to continue with the remaining ${remaining.toLocaleString()}.`
+          : `Restored saved analysis for ${saved.parsed.fileName}.`,
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const step: Step = busy
     ? "classify"
     : view === "dashboard" && results
@@ -177,8 +206,10 @@ function Index() {
     setFilters(emptyFilters);
     try {
       const next = await parseCsvFile(file);
+      const nextMapping = guessMapping(next.columns);
       setParsed(next);
-      setMapping(guessMapping(next.columns));
+      setMapping(nextMapping);
+      void saveProgress({ parsed: next, mapping: nextMapping, classified: [] });
     } catch (e) {
       setParsed(null);
       setMapping(null);
@@ -188,6 +219,7 @@ function Index() {
 
   function handleMappingChange(next: ColumnMapping) {
     setMapping(next);
+    if (parsed) void saveProgress({ parsed, mapping: next, classified: [] });
     // Mapping changed — previous classifications no longer describe this data.
     if (results) {
       setResults(null);
@@ -222,6 +254,16 @@ function Index() {
     let fatal: ClassifyErrorCode | null = null;
     const failureCodes: ClassifyErrorCode[] = [];
 
+    // Save after every successful batch so progress survives reloads.
+    let saving = Promise.resolve();
+    function persist() {
+      if (!parsed || !mapping) return;
+      const snapshot = [...classified.entries()];
+      const p = parsed;
+      const m = mapping;
+      saving = saving.then(() => saveProgress({ parsed: p, mapping: m, classified: snapshot }));
+    }
+
     async function runBatch(batch: ReviewRow[]) {
       let lastCode: ClassifyErrorCode = "unknown";
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
@@ -231,6 +273,7 @@ function Index() {
             data: { reviews: batch.map((r) => ({ id: r.id, text: r.text })) },
           });
           res.results.forEach((r) => classified.set(r.id, r.classification));
+          persist();
           return;
         } catch (err) {
           const { code, message } = decodeClassifyError(err);
@@ -364,6 +407,7 @@ function Index() {
         onReset={
           parsed
             ? () => {
+                void clearProgress();
                 setParsed(null);
                 setMapping(null);
                 setResults(null);
