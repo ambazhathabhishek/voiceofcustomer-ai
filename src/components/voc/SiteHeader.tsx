@@ -6,6 +6,7 @@ type Props = {
   onStepChange?: ((step: Step) => void) | undefined;
   fileLabel?: string | null | undefined;
   onReset?: (() => void) | undefined;
+  onLeaveSample?: (() => void) | undefined;
 };
 
 const STEPS = [
@@ -21,6 +22,7 @@ export function SiteHeader({
   onStepChange,
   fileLabel,
   onReset,
+  onLeaveSample,
 }: Props) {
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-card/80 backdrop-blur">
@@ -64,6 +66,15 @@ export function SiteHeader({
             <span className="hidden font-mono text-xs text-muted-foreground sm:inline">
               {fileLabel}
             </span>
+          ) : null}
+          {onLeaveSample ? (
+            <button
+              type="button"
+              onClick={onLeaveSample}
+              className="rounded-md border border-line px-3 py-2 text-xs font-medium text-ink transition-colors hover:border-terracotta hover:text-terracotta sm:text-sm"
+            >
+              Back to upload
+            </button>
           ) : null}
           {onReset ? (
             <button
