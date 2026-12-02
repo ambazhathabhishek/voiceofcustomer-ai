@@ -24,6 +24,7 @@ import {
 } from "@/lib/csv";
 import { generateInsights, type ProductInsight } from "@/lib/insights.functions";
 import { ProductInsights } from "@/components/voc/ProductInsights";
+import { downloadSampleCsv, getSampleDataset } from "@/lib/sample-datasets";
 import type {
   Classification,
   ClassifiedReview,
@@ -100,6 +101,7 @@ function Index() {
   const [done, setDone] = useState(0);
   const [total, setTotal] = useState(0);
   const [results, setResults] = useState<ClassifiedReview[] | null>(null);
+  const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [view, setView] = useState<"setup" | "dashboard">("setup");
 
@@ -183,6 +185,23 @@ function Index() {
   }
 
   function handleStepChange(next: Step) {
+    if (activeSampleId && next === "upload") {
+      setActiveSampleId(null);
+      setParsed(null);
+      setMapping(null);
+      setResults(null);
+      setInsights(null);
+      setInsightsError(null);
+      setError(null);
+      setNotice(null);
+      setView("setup");
+      setFilters(emptyFilters);
+      requestAnimationFrame(() =>
+        window.scrollTo({ top: 0, behavior: "smooth" }),
+      );
+      return;
+    }
+    if (activeSampleId && next !== "dashboard") return;
     if (next === "dashboard") {
       if (!results) return;
       setView("dashboard");
@@ -202,6 +221,9 @@ function Index() {
     setError(null);
     setNotice(null);
     setResults(null);
+    setActiveSampleId(null);
+    setInsights(null);
+    setInsightsError(null);
     setView("setup");
     setFilters(emptyFilters);
     try {
@@ -342,6 +364,36 @@ function Index() {
     void runClassification(built.reviews, new Map());
   }
 
+  function handleSelectSample(sampleId: string) {
+    const sample = getSampleDataset(sampleId);
+    if (!sample) return;
+    setActiveSampleId(sample.id);
+    setParsed({
+      columns: ["Review_Text", "Star_Rating", "Review_Date", "Product"],
+      rows: sample.reviews.map((review) => ({
+        Review_Text: review.text,
+        Star_Rating: String(review.rating ?? ""),
+        Review_Date: review.date ?? "",
+        Product: review.product ?? "",
+      })),
+      fileName: sample.id + "-customer-reviews-sample.csv",
+      fileSize: 0,
+    });
+    setMapping({
+      text: "Review_Text",
+      rating: "Star_Rating",
+      date: "Review_Date",
+      product: "Product",
+    });
+    setResults(sample.reviews);
+    setInsights(sample.insights);
+    setInsightsError(null);
+    setError(null);
+    setNotice(null);
+    setFilters(emptyFilters);
+    setView("dashboard");
+  }
+
   function handleRetryFailed() {
     if (!results) return;
     const prior = new Map<number, Classification>();
@@ -396,8 +448,8 @@ function Index() {
         step={step}
         available={{
           upload: true,
-          map: parsed !== null,
-          classify: parsed !== null,
+          map: parsed !== null && activeSampleId === null,
+          classify: parsed !== null && activeSampleId === null,
           dashboard: results !== null,
         }}
         onStepChange={handleStepChange}
@@ -407,7 +459,8 @@ function Index() {
         onReset={
           parsed
             ? () => {
-                void clearProgress();
+                if (!activeSampleId) void clearProgress();
+                setActiveSampleId(null);
                 setParsed(null);
                 setMapping(null);
                 setResults(null);
@@ -432,6 +485,7 @@ function Index() {
           onFile={handleFile}
           onMappingChange={handleMappingChange}
           onAnalyze={handleAnalyze}
+          onSampleSelect={handleSelectSample}
           mapRef={mapRef}
           classifyRef={classifyRef}
         />
@@ -480,6 +534,27 @@ function Index() {
               </p>
             ) : null}
           </section>
+          {activeSampleId ? (
+            <section className="mx-auto max-w-[1440px] px-5 pb-2 sm:px-8">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ochre/40 bg-ochre/10 px-4 py-3">
+                <div>
+                  <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-ochre-ink">
+                    Fictional prepared sample
+                  </p>
+                  <p className="mt-1 text-sm font-medium text-ink">
+                    {getSampleDataset(activeSampleId)?.title ?? "Sample dataset"} · {results?.length.toLocaleString()} reviews
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => downloadSampleCsv(activeSampleId)}
+                  className="rounded-md border border-line bg-card px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-ink transition-colors hover:border-terracotta hover:text-terracotta"
+                >
+                  Download sample CSV
+                </button>
+              </div>
+            </section>
+          ) : null}
           <Dashboard
             metrics={metrics}
             products={products}
@@ -493,6 +568,7 @@ function Index() {
             error={insightsError}
             onGenerate={handleGenerateInsights}
             onViewReviews={handleViewReviews}
+            isSample={activeSampleId !== null}
           />
           <div ref={explorerRef}>
             <ReviewExplorer
