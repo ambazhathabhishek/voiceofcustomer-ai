@@ -1,12 +1,7 @@
 import { useState } from "react";
 
 import { applyFilters, type Filters } from "@/lib/analytics";
-import {
-  FEEDBACK_TYPES,
-  SENTIMENTS,
-  THEMES,
-  type ClassifiedReview,
-} from "@/lib/taxonomy";
+import { FEEDBACK_TYPES, SENTIMENTS, THEMES, type ClassifiedReview } from "@/lib/taxonomy";
 
 type Props = {
   reviews: ClassifiedReview[];
@@ -14,7 +9,10 @@ type Props = {
   onFiltersChange: (filters: Filters) => void;
   products: string[];
   ratings: string[];
+  painPoints?: { selected: boolean; onSelect: (selected: boolean) => void } | undefined;
 };
+
+const PAIN_POINT_FILTER = "Complaints + bug reports";
 
 const SENTIMENT_CLASS: Record<string, string> = {
   Positive: "bg-forest/10 text-forest",
@@ -55,9 +53,17 @@ export function ReviewExplorer({
   onFiltersChange,
   products,
   ratings,
+  painPoints,
 }: Props) {
   const [limit, setLimit] = useState(25);
-  const filtered = applyFilters(reviews, filters);
+  const matches = applyFilters(reviews, filters);
+  const filtered = painPoints?.selected
+    ? matches.filter(
+        ({ classification }) =>
+          classification?.feedbackType === "Complaint" ||
+          classification?.feedbackType === "Bug Report",
+      )
+    : matches;
   const set = (patch: Partial<Filters>) => {
     setLimit(25);
     onFiltersChange({ ...filters, ...patch });
@@ -86,9 +92,13 @@ export function ReviewExplorer({
             allLabel="All sentiment"
           />
           <Select
-            value={filters.type}
-            onChange={(v) => set({ type: v as Filters["type"] })}
-            options={FEEDBACK_TYPES}
+            value={painPoints?.selected ? PAIN_POINT_FILTER : filters.type}
+            onChange={(v) => {
+              const isPainPointFilter = v === PAIN_POINT_FILTER;
+              painPoints?.onSelect(isPainPointFilter);
+              set({ type: isPainPointFilter ? "all" : (v as Filters["type"]) });
+            }}
+            options={painPoints ? [...FEEDBACK_TYPES, PAIN_POINT_FILTER] : FEEDBACK_TYPES}
             allLabel="All types"
           />
           <Select

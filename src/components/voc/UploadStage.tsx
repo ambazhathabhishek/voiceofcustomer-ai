@@ -1,6 +1,7 @@
 import { useRef, useState, type RefObject } from "react";
 
 import type { ColumnMapping, ParsedCsv } from "@/lib/csv";
+import type { SampleDataset } from "@/lib/sample-datasets";
 import { SampleDatasets } from "@/components/voc/SampleDatasets";
 
 type Props = {
@@ -14,7 +15,7 @@ type Props = {
   onFile: (file: File) => void;
   onMappingChange: (mapping: ColumnMapping) => void;
   onAnalyze: () => void;
-  onSampleSelect: (id: string) => void;
+  onSampleSelect: (sample: SampleDataset) => void;
   mapRef?: RefObject<HTMLDivElement | null> | undefined;
   classifyRef?: RefObject<HTMLDivElement | null> | undefined;
 };
@@ -102,7 +103,7 @@ export function UploadStage({
         </p>
       </section>
 
-      <SampleDatasets onExplore={onSampleSelect} />
+      <SampleDatasets onExplore={onSampleSelect} analysisInProgress={busy} />
 
       <section className="mx-auto max-w-[1440px] px-5 pb-16 sm:px-8">
         <div className="grid gap-5 md:grid-cols-3">

@@ -24,7 +24,7 @@ import {
 } from "@/lib/csv";
 import { generateInsights, type ProductInsight } from "@/lib/insights.functions";
 import { ProductInsights } from "@/components/voc/ProductInsights";
-import { downloadSampleCsv, getSampleDataset } from "@/lib/sample-datasets";
+import type { SampleDataset } from "@/lib/sample-datasets";
 import type {
   Classification,
   ClassifiedReview,
@@ -101,7 +101,9 @@ function Index() {
   const [done, setDone] = useState(0);
   const [total, setTotal] = useState(0);
   const [results, setResults] = useState<ClassifiedReview[] | null>(null);
-  const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
+  const [sample, setSample] = useState<SampleDataset | null>(null);
+  const [sampleFilters, setSampleFilters] = useState<Filters>(emptyFilters);
+  const [samplePainPoints, setSamplePainPoints] = useState(false);
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [view, setView] = useState<"setup" | "dashboard">("setup");
 
@@ -113,28 +115,32 @@ function Index() {
     [parsed, mapping],
   );
 
+  const displayedResults = sample?.reviews ?? results;
+  const displayedFilters = sample ? sampleFilters : filters;
+  const setDisplayedFilters = sample ? setSampleFilters : setFilters;
+
   const products = useMemo(() => {
     const set = new Set<string>();
-    (results ?? []).forEach((r) => {
+    (displayedResults ?? []).forEach((r) => {
       if (r.product) set.add(r.product);
     });
     return [...set].sort();
-  }, [results]);
+  }, [displayedResults]);
 
   const ratings = useMemo(() => {
     const set = new Set<string>();
-    (results ?? []).forEach((r) => {
+    (displayedResults ?? []).forEach((r) => {
       if (r.rating !== null) set.add(String(Math.round(r.rating)));
     });
     return [...set].sort((a, b) => Number(a) - Number(b));
-  }, [results]);
+  }, [displayedResults]);
 
   const dashboardReviews = useMemo(
     () =>
-      (results ?? []).filter(
-        (r) => filters.product === "all" || r.product === filters.product,
+      (displayedResults ?? []).filter(
+        (r) => displayedFilters.product === "all" || r.product === displayedFilters.product,
       ),
-    [results, filters.product],
+    [displayedResults, displayedFilters.product],
   );
 
   const metrics = useMemo(
@@ -170,13 +176,15 @@ function Index() {
     };
   }, []);
 
-  const step: Step = busy
-    ? "classify"
-    : view === "dashboard" && results
-      ? "dashboard"
-      : parsed
-        ? "map"
-        : "upload";
+  const step: Step = sample
+    ? "dashboard"
+    : busy
+      ? "classify"
+      : view === "dashboard" && results
+        ? "dashboard"
+        : parsed
+          ? "map"
+          : "upload";
 
   function scrollTo(ref: React.RefObject<HTMLDivElement | null>) {
     requestAnimationFrame(() =>
@@ -185,23 +193,10 @@ function Index() {
   }
 
   function handleStepChange(next: Step) {
-    if (activeSampleId && next === "upload") {
-      setActiveSampleId(null);
-      setParsed(null);
-      setMapping(null);
-      setResults(null);
-      setInsights(null);
-      setInsightsError(null);
-      setError(null);
-      setNotice(null);
-      setView("setup");
-      setFilters(emptyFilters);
-      requestAnimationFrame(() =>
-        window.scrollTo({ top: 0, behavior: "smooth" }),
-      );
+    if (sample) {
+      if (next === "upload") leaveSample();
       return;
     }
-    if (activeSampleId && next !== "dashboard") return;
     if (next === "dashboard") {
       if (!results) return;
       setView("dashboard");
@@ -221,9 +216,6 @@ function Index() {
     setError(null);
     setNotice(null);
     setResults(null);
-    setActiveSampleId(null);
-    setInsights(null);
-    setInsightsError(null);
     setView("setup");
     setFilters(emptyFilters);
     try {
@@ -364,34 +356,18 @@ function Index() {
     void runClassification(built.reviews, new Map());
   }
 
-  function handleSelectSample(sampleId: string) {
-    const sample = getSampleDataset(sampleId);
-    if (!sample) return;
-    setActiveSampleId(sample.id);
-    setParsed({
-      columns: ["Review_Text", "Star_Rating", "Review_Date", "Product"],
-      rows: sample.reviews.map((review) => ({
-        Review_Text: review.text,
-        Star_Rating: String(review.rating ?? ""),
-        Review_Date: review.date ?? "",
-        Product: review.product ?? "",
-      })),
-      fileName: sample.id + "-customer-reviews-sample.csv",
-      fileSize: 0,
-    });
-    setMapping({
-      text: "Review_Text",
-      rating: "Star_Rating",
-      date: "Review_Date",
-      product: "Product",
-    });
-    setResults(sample.reviews);
-    setInsights(sample.insights);
-    setInsightsError(null);
-    setError(null);
-    setNotice(null);
-    setFilters(emptyFilters);
-    setView("dashboard");
+  function handleSelectSample(dataset: SampleDataset) {
+    if (busy) return;
+    setSampleFilters(emptyFilters);
+    setSamplePainPoints(false);
+    setSample(dataset);
+    window.scrollTo(0, 0);
+  }
+
+  function leaveSample() {
+    setSample(null);
+    setView("setup");
+    window.scrollTo(0, 0);
   }
 
   function handleRetryFailed() {
@@ -406,11 +382,15 @@ function Index() {
   }
 
   async function handleGenerateInsights() {
-    if (!results) return;
+    if (sample || !results) return;
     setInsightsBusy(true);
     setInsightsError(null);
     try {
-      const input = buildInsightInput(metrics, dashboardReviews, filters.product === "all" ? products : []);
+      const input = buildInsightInput(
+        metrics,
+        dashboardReviews,
+        filters.product === "all" ? products : [],
+      );
       const res = await insightsFn({ data: input });
       setInsights(res.insights);
     } catch (err) {
@@ -426,13 +406,16 @@ function Index() {
     }
   }
 
-  function handleViewReviews(_label: string, filter: Record<string, string>) {
-    setFilters((f) => ({
-      ...f,
+  function handleViewReviews(
+    _label: string,
+    filter: Record<string, string>,
+    base: Filters | null = null,
+  ) {
+    if (sample) setSamplePainPoints(Boolean(filter["painPoints"]));
+    setDisplayedFilters((f) => ({
+      ...(base ?? f),
       sentiment: (filter["sentiment"] as Sentiment) ?? "all",
-      type: filter["painPoints"]
-        ? "all"
-        : ((filter["type"] as FeedbackType) ?? "all"),
+      type: filter["painPoints"] ? "all" : ((filter["type"] as FeedbackType) ?? "all"),
       theme: (filter["theme"] as Theme) ?? "all",
       query: "",
     }));
@@ -448,19 +431,19 @@ function Index() {
         step={step}
         available={{
           upload: true,
-          map: parsed !== null && activeSampleId === null,
-          classify: parsed !== null && activeSampleId === null,
-          dashboard: results !== null,
+          map: parsed !== null && !sample,
+          classify: parsed !== null && !sample,
+          dashboard: displayedResults !== null,
         }}
         onStepChange={handleStepChange}
         fileLabel={
-          parsed ? `${parsed.fileName} · ${parsed.rows.length} rows` : null
+          sample ? null : parsed ? `${parsed.fileName} · ${parsed.rows.length} rows` : null
         }
+        onLeaveSample={sample ? leaveSample : undefined}
         onReset={
-          parsed
+          parsed && !sample
             ? () => {
-                if (!activeSampleId) void clearProgress();
-                setActiveSampleId(null);
+                void clearProgress();
                 setParsed(null);
                 setMapping(null);
                 setResults(null);
@@ -473,7 +456,7 @@ function Index() {
         }
       />
 
-      {view === "setup" ? (
+      {!sample && view === "setup" ? (
         <UploadStage
           parsed={parsed}
           mapping={mapping}
@@ -491,7 +474,7 @@ function Index() {
         />
       ) : null}
 
-      {busy ? (
+      {!sample && busy ? (
         <section className="mx-auto max-w-[1440px] px-5 pb-16 sm:px-8">
           <div className="rounded-xl border border-line bg-card p-6">
             <p className="font-mono text-[11px] uppercase tracking-[0.15em] text-muted-foreground">
@@ -504,79 +487,86 @@ function Index() {
               />
             </div>
             <p className="mt-2 font-mono text-[11px] text-muted-foreground">
-              {done.toLocaleString()} / {total.toLocaleString()} completed ·{" "}
-              {percent.toFixed(1)}%
+              {done.toLocaleString()} / {total.toLocaleString()} completed · {percent.toFixed(1)}%
             </p>
           </div>
         </section>
       ) : null}
 
-      {view === "dashboard" && results ? (
+      {(sample || view === "dashboard") && displayedResults ? (
         <>
-          <section className="mx-auto max-w-[1440px] px-5 pb-2 sm:px-8">
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-line bg-card px-4 py-3 font-mono text-[11px]">
-              <span>Successfully classified: {(results.length - failedNow).toLocaleString()}</span>
-              <span className={failedNow > 0 ? "text-terracotta" : ""}>Failed: {failedNow.toLocaleString()}</span>
-              <span>Total: {results.length.toLocaleString()}</span>
-              {failedNow > 0 ? (
-                <button
-                  onClick={handleRetryFailed}
-                  disabled={busy}
-                  className="ml-auto rounded-md bg-terracotta px-3 py-1.5 text-[11px] uppercase tracking-wider text-primary-foreground disabled:opacity-50"
-                >
-                  Retry Failed Reviews
-                </button>
-              ) : null}
-            </div>
-            {notice ? (
-              <p className="mt-2 rounded-lg border border-ochre/40 bg-ochre/10 px-4 py-3 font-mono text-[11px] text-ochre-ink">
-                {notice}
-              </p>
-            ) : null}
-          </section>
-          {activeSampleId ? (
-            <section className="mx-auto max-w-[1440px] px-5 pb-2 sm:px-8">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-ochre/40 bg-ochre/10 px-4 py-3">
-                <div>
-                  <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-ochre-ink">
-                    Fictional prepared sample
-                  </p>
-                  <p className="mt-1 text-sm font-medium text-ink">
-                    {getSampleDataset(activeSampleId)?.title ?? "Sample dataset"} · {results?.length.toLocaleString()} reviews
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => downloadSampleCsv(activeSampleId)}
-                  className="rounded-md border border-line bg-card px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-ink transition-colors hover:border-terracotta hover:text-terracotta"
-                >
-                  Download sample CSV
-                </button>
+          {sample ? (
+            <section
+              aria-labelledby="sample-title"
+              className="mx-auto max-w-[1440px] px-5 pt-6 sm:px-8"
+            >
+              <div className="rounded-lg border border-ochre/40 bg-ochre/10 px-4 py-3">
+                <p className="font-mono text-[10px] uppercase tracking-[0.15em] text-ochre-ink">
+                  Fictional, pre-classified portfolio sample
+                </p>
+                <h1 id="sample-title" className="mt-1 font-display text-xl font-semibold">
+                  {sample.title}
+                </h1>
               </div>
             </section>
-          ) : null}
+          ) : (
+            <section className="mx-auto max-w-[1440px] px-5 pb-2 sm:px-8">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border border-line bg-card px-4 py-3 font-mono text-[11px]">
+                <span>
+                  Successfully classified: {(displayedResults.length - failedNow).toLocaleString()}
+                </span>
+                <span className={failedNow > 0 ? "text-terracotta" : ""}>
+                  Failed: {failedNow.toLocaleString()}
+                </span>
+                <span>Total: {displayedResults.length.toLocaleString()}</span>
+                {failedNow > 0 ? (
+                  <button
+                    onClick={handleRetryFailed}
+                    disabled={busy}
+                    className="ml-auto rounded-md bg-terracotta px-3 py-1.5 text-[11px] uppercase tracking-wider text-primary-foreground disabled:opacity-50"
+                  >
+                    Retry Failed Reviews
+                  </button>
+                ) : null}
+              </div>
+              {notice ? (
+                <p className="mt-2 rounded-lg border border-ochre/40 bg-ochre/10 px-4 py-3 font-mono text-[11px] text-ochre-ink">
+                  {notice}
+                </p>
+              ) : null}
+            </section>
+          )}
           <Dashboard
             metrics={metrics}
             products={products}
-            product={filters.product}
-            onProductChange={(v) => setFilters((f) => ({ ...f, product: v }))}
+            product={displayedFilters.product}
+            onProductChange={(v) => setDisplayedFilters((f) => ({ ...f, product: v }))}
             onViewReviews={handleViewReviews}
           />
-          <ProductInsights
-            insights={insights}
-            busy={insightsBusy}
-            error={insightsError}
-            onGenerate={handleGenerateInsights}
-            onViewReviews={handleViewReviews}
-            isSample={activeSampleId !== null}
-          />
+          {sample ? (
+            <ProductInsights
+              insights={sample.insights}
+              onViewReviews={(label, filter) => handleViewReviews(label, filter, emptyFilters)}
+            />
+          ) : (
+            <ProductInsights
+              insights={insights}
+              busy={insightsBusy}
+              error={insightsError}
+              onGenerate={handleGenerateInsights}
+              onViewReviews={handleViewReviews}
+            />
+          )}
           <div ref={explorerRef}>
             <ReviewExplorer
-              reviews={results}
-              filters={filters}
-              onFiltersChange={setFilters}
+              reviews={displayedResults}
+              filters={displayedFilters}
+              onFiltersChange={setDisplayedFilters}
               products={products}
               ratings={ratings}
+              painPoints={
+                sample ? { selected: samplePainPoints, onSelect: setSamplePainPoints } : undefined
+              }
             />
           </div>
         </>
